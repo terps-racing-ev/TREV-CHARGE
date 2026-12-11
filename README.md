@@ -138,6 +138,11 @@ One script provides separate checks; none sends charger START:
 # Rocker plus both encoder directions; finishes when all transitions were observed.
 .venv/bin/python hardware_test.py inputs --seconds 60
 
+# Continuous OLED monitor: rocker, encoder 1 (SOC), encoder 2 (current), and a cat.
+# Counts start at zero; prints every observed change. Ctrl+C clears the OLED and exits.
+# No CAN required. Supports --address and --i2c-port; --seconds does not limit this mode.
+.venv/bin/python hardware_test.py inputs-live
+
 # Receive-only device checks using the configured interfaces.
 .venv/bin/python hardware_test.py can0 --seconds 30
 .venv/bin/python hardware_test.py can1 --seconds 30

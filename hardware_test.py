@@ -88,6 +88,55 @@ def inputs(args):
         return 1
 
 
+def draw_live_inputs(enabled, totals):
+    """Render the live controls and a small cat on the 128x64 OLED."""
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.new('1', (128, 64))
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=10)
+    draw.text((0, 0), 'LIVE INPUTS', font=font, fill=1)
+    draw.text((0, 20), f'Rocker: {"ON" if enabled else "OFF"}', font=font, fill=1)
+    for index, total in enumerate(totals):
+        draw.text((0, 34 + index * 14), f'Encoder {index + 1}: {total:+d}', font=font, fill=1)
+    # Pointed ears, eyes, nose, and whiskers in the upper-right corner.
+    draw.polygon([(103, 15), (103, 2), (109, 6), (119, 6),
+                  (125, 2), (125, 15), (120, 18), (108, 18)], outline=1)
+    draw.point([(109, 10), (119, 10), (114, 13)], fill=1)
+    draw.line((100, 12, 107, 13), fill=1)
+    draw.line((100, 16, 107, 15), fill=1)
+    draw.line((121, 13, 127, 12), fill=1)
+    draw.line((121, 15, 127, 16), fill=1)
+    return image
+
+
+def inputs_live(args):
+    from hardware.display import OLEDDisplay
+    from hardware.encoders import Encoders
+    from hardware.switches import Switches
+    print('Live OLED inputs: encoder 1 = SOC; encoder 2 = current.')
+    print('Counts start at zero. No timeout; press Ctrl+C to stop. No CAN is opened.')
+    with ExitStack() as stack:
+        display = OLEDDisplay(address=args.address, port=args.i2c_port)
+        stack.callback(display.clear)
+        encoders = Encoders()
+        stack.callback(encoders.close)
+        switches = Switches()
+        stack.callback(switches.close)
+        totals = [0, 0]
+        previous = None
+        while True:
+            enabled = switches.enabled
+            for index, delta in enumerate(encoders.read_deltas()):
+                totals[index] += delta
+            state = (enabled, *totals)
+            if state != previous:
+                display.show(draw_live_inputs(enabled, totals))
+                print(f'Rocker: {"ON" if enabled else "OFF"}; '
+                      f'Encoder 1: {totals[0]:+d}; Encoder 2: {totals[1]:+d}', flush=True)
+                previous = state
+            time.sleep(0.05)
+
+
 def listen(args):
     from controller.bms import HVCMonitor, SOC_FRAME_ID
     from controller.charger import COMMAND_ID, encode_command, is_charger_feedback, decode_feedback
@@ -169,7 +218,7 @@ def crosslink(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('test', choices=['screen', 'inputs', 'can0', 'can1', 'crosslink'])
+    parser.add_argument('test', choices=['screen', 'inputs', 'inputs-live', 'can0', 'can1', 'crosslink'])
     parser.add_argument('--seconds', type=int, default=30, help='Input/CAN timeout; crosslink timeout per direction')
     parser.add_argument('--channel', help='Override selected CAN interface for can0/can1 device test')
     parser.add_argument('--stop-tx', action='store_true', help='can1 only: send TC STOP/zero-current frames once a second')
@@ -185,11 +234,14 @@ def main():
         parser.error('--stop-tx is only valid with can1')
     print('Run with main.py/charger service stopped so only this process owns the hardware.')
     try:
-        result = {'screen': screen, 'inputs': inputs, 'can0': listen,
+        result = {'screen': screen, 'inputs': inputs, 'inputs-live': inputs_live, 'can0': listen,
                   'can1': listen, 'crosslink': crosslink}[args.test](args)
         print('PASS' if result == 0 else 'FAIL / incomplete verification')
         return result
     except KeyboardInterrupt:
+        if args.test == 'inputs-live':
+            print('\nLive input monitor stopped.')
+            return 0
         print('\nInterrupted; test incomplete.')
         return 130
     except Exception as exc:
