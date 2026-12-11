@@ -21,20 +21,6 @@ If already at/above the threshold, START is inhibited. Completion stays latched
 through voltage relaxation or HVC recovery until an operator OFF/ON cycle.
 Missing/stale charger feedback still inhibits charging/faults as before.
 
-This edge mode uses a software voltage cutoff, not CV taper at the lower target.
-Feedback and STOP latency can produce overshoot; it does not verify actual SOC.
-The charger must be bench-verified to measure connected battery voltage while
-stopped and operate correctly with a battery below its specified output range.
-A 350 V command alone does not establish that hardware capability.
-
-The [RS50 table](docs/rs50-soc-voltage.md) now follows the user-supplied chart, with linear
-interpolation between its points. It has not been independently validated as an
-RS50 calibration. The user confirmed the storage endpoints: 30% = 3.46 V and 35% = 3.52 V.
-
-Per the owner's clarification, the analog SDC independently protects the system
-without HVC CAN. The Pi does not measure or certify that circuit. This supersedes
-the brief's assumption that live BMS CAN permission is always required. Loss of
-HVC SOC alone selects fallback; reported HVC faults are never cleared by silence.
 
 ## Running
 
@@ -112,7 +98,7 @@ also indicate a missing wake/enable condition rather than a broken CAN interface
 
 ## Remaining hardware/vendor verification
 
-- Model confirmed by owner: **HK-LF-540-14**. Protocol 1000 at 250 kbit/s is
+- Model confirmed by Lynn: **HK-LF-540-14**. Protocol 1000 at 250 kbit/s is
   implemented from the provided brief; confirm the unit is not vendor-customized.
 - Feedback current sign location remains ambiguous: raw bytes and `current_raw_u16`
   are retained; `current_amps` is `None` and OLED current is unknown.
@@ -122,10 +108,85 @@ also indicate a missing wake/enable condition rather than a broken CAN interface
   missing Pi power/process, disconnected CAN and cell/temperature faults.
 - Verify model-specific wake/enable wiring, connector pinout, contactors/HVIL,
   AC/thermal derating and rectifier taper/termination behavior.
-- Calibrate the RS50 lookup table before relying on its SOC targets.
+
 
 Implementation reuses existing `controller/charger.py`, `controller/bms.py`,
 `hardware/can_bus.py`, `controller/state.py`, `config/settings.py` and `main.py`.
 Only one new test file was needed for this TC integration: `tests/test_charger.py`.
 The automated suite uses mocked transports and a virtual CAN bus; it does not
 verify physical charger operation or certify electrical/rules compliance.
+
+## Raspberry Pi 3B hardware diagnostics
+
+Stop `main.py` and any charger service before these checks. Run from the repository
+root in the Pi's virtual environment (`python3 -m venv .venv` and
+`.venv/bin/python -m pip install -r requirements.txt` if not already installed).
+Enable I2C and SPI using the Pi configuration tools. The exact CAN HAT overlays
+and pin assignments still need verifying for your board. Check that HAT IRQ pins
+do not overlap the configured GPIO inputs. Use the existing GPIO backend setup;
+if permissions fail, correct access to the GPIO/I2C devices rather than running
+multiple competing hardware processes.
+
+One script provides separate checks; none sends charger START:
+
+```bash
+# OLED: all-on/off, borders/diagonals, then application text; asks for visual confirmation.
+.venv/bin/python hardware_test.py screen
+# Optional alternate I2C address:
+.venv/bin/python hardware_test.py screen --address 0x3D
+
+# Rocker plus both encoder directions; finishes when all transitions were observed.
+.venv/bin/python hardware_test.py inputs --seconds 60
+
+# Receive-only device checks using the configured interfaces.
+.venv/bin/python hardware_test.py can0 --seconds 30
+.venv/bin/python hardware_test.py can1 --seconds 30
+
+# Explicit charger STOP-only transmission plus feedback reception.
+.venv/bin/python hardware_test.py can1 --stop-tx --seconds 30
+```
+
+Input wiring uses BCM numbering: rocker **16**, SOC encoder **17/27**, current
+encoder **22/24**, I2C **2/3**. The rocker uses a pull-up and is active when pulled
+low. Encoder pushbuttons have no configured pins and are not tested. Input PASS
+means both rocker states and both movement signs on each encoder were seen;
+confirm clockwise increases the intended setting and inspect output for bouncing.
+OLED PASS requires your visual confirmation; a successful I2C write alone cannot
+verify visible pixels. The display is cleared when the test exits.
+
+`can0` checks recognized HVC messages at the configured HVC interface; `can1`
+checks TC feedback at the configured charger interface. `--channel canX` overrides
+the selected physical port. Bring the interfaces up first using the CAN setup
+commands above. The script prints interface/error counters before and after,
+raw frames and decoded device data. A recognized device frame is required for
+PASS. No frames is inconclusive about hardware: the remote device may be off or
+need wake/enable. Device faults are printed separately from communication success.
+Receive-only means no application transmissions; the CAN controller can still ACK.
+A successful STOP send only proves acceptance by the local CAN stack, not that
+the rectifier acted on it. Verify on a second analyzer when testing transmission.
+
+For a physical **TX and RX test of both CAN ports**, isolate both ports from
+charger/HVC/vehicle wiring. Connect CAN H to CAN H and CAN L to CAN L, with the
+reference wiring required by your transceivers and correct bus-end termination.
+Both ports must use the SAME bitrate for this test:
+
+```bash
+# Isolated bench only: temporarily set both ports to 250 kbit/s.
+sudo ip link set can0 down
+sudo ip link set can1 down
+sudo ip link set can0 up type can bitrate 250000
+sudo ip link set can1 up type can bitrate 250000
+.venv/bin/python hardware_test.py crosslink --isolated-bench --seconds 5
+
+# Restore HVC bitrate BEFORE reconnecting the vehicle.
+sudo ip link set can0 down
+sudo ip link set can0 up type can bitrate 500000
+```
+
+Crosslink sends a randomized standard-ID `0x123` diagnostic payload in each
+direction and requires an exact match on the other physical port. It does not
+use local echo as proof of transmission. Do not run it on an attached vehicle
+bus. It proves port-to-port communication, not the charger protocol or SDC.
+Exit codes: **0** pass, **1** failed/incomplete, **130** interrupted. These tests
+must be run on the Pi to establish real hardware functionality; development-host
+syntax/unit checks do not establish that.
